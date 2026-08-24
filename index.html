@@ -1,0 +1,177 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>CampusNav — AR Drift Test</title>
+<style>
+  html, body { margin: 0; padding: 0; overflow: hidden; height: 100%; font-family: -apple-system, sans-serif; }
+  #overlay {
+    position: fixed; top: 0; left: 0; right: 0;
+    padding: 12px; box-sizing: border-box;
+    background: rgba(0,0,0,0.55); color: #fff;
+    font-size: 15px; line-height: 1.5; z-index: 10;
+    pointer-events: none;
+  }
+  #overlay b { color: #7CFC7C; }
+  #controls {
+    position: fixed; bottom: 20px; left: 0; right: 0;
+    display: flex; justify-content: center; gap: 10px; z-index: 10;
+  }
+  button {
+    pointer-events: auto;
+    padding: 14px 20px; font-size: 15px; border-radius: 10px;
+    border: none; background: #2b6cff; color: white; font-weight: 600;
+  }
+  button.secondary { background: #444; }
+  #log {
+    position: fixed; bottom: 80px; left: 12px; right: 12px;
+    max-height: 30vh; overflow-y: auto;
+    background: rgba(0,0,0,0.55); color: #cfe; font-size: 12px;
+    padding: 8px; border-radius: 8px; z-index: 10; pointer-events: auto;
+  }
+  #start-screen {
+    position: fixed; inset: 0; background: #111; color: white;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    text-align: center; padding: 24px; z-index: 20;
+  }
+  #start-screen p { max-width: 380px; opacity: 0.8; font-size: 14px; }
+</style>
+</head>
+<body>
+
+<div id="start-screen">
+  <h2>CampusNav Drift Test</h2>
+  <p>Tap Start AR, place your phone at your test starting point, then tap "Drop Anchor."
+  Walk down the hallway and watch the reported distance vs. what you pace out yourself.
+  Requires Android Chrome with ARCore (WebXR AR isn't supported on iOS Safari).</p>
+  <button id="ar-button-slot"></button>
+</div>
+
+<div id="overlay" style="display:none">
+  Distance from anchor (device tracking): <b id="dist">—</b> ft<br>
+  Session time: <span id="time">0</span>s &nbsp;|&nbsp; Tracking: <span id="track-state">—</span>
+</div>
+
+<div id="log" style="display:none"></div>
+
+<div id="controls" style="display:none">
+  <button id="anchor-btn">Drop Anchor Here</button>
+  <button id="mark-btn" class="secondary">Log Checkpoint</button>
+</div>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+    "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+import { ARButton } from 'three/addons/webxr/ARButton.js';
+
+let camera, scene, renderer, anchorMarker = null, anchorPos = null;
+let startTime = null, checkpointCount = 0;
+
+init();
+
+function init() {
+  scene = new THREE.Scene();
+  camera = new THREE.PerspectiveCamera(70, window.innerWidth / window.innerHeight, 0.01, 40);
+
+  const light = new THREE.HemisphereLight(0xffffff, 0x444444, 1.5);
+  scene.add(light);
+
+  renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+  renderer.setPixelRatio(window.devicePixelRatio);
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  renderer.xr.enabled = true;
+  document.body.appendChild(renderer.domElement);
+
+  const arButton = ARButton.createButton(renderer, {
+    optionalFeatures: ['dom-overlay'],
+    domOverlay: { root: document.body }
+  });
+  document.getElementById('ar-button-slot').replaceWith(arButton);
+
+  renderer.xr.addEventListener('sessionstart', () => {
+    document.getElementById('start-screen').style.display = 'none';
+    document.getElementById('overlay').style.display = 'block';
+    document.getElementById('controls').style.display = 'flex';
+    document.getElementById('log').style.display = 'block';
+    startTime = performance.now();
+    addLog('AR session started. Walk to your start point, then tap "Drop Anchor."');
+  });
+
+  document.getElementById('anchor-btn').addEventListener('click', dropAnchor);
+  document.getElementById('mark-btn').addEventListener('click', logCheckpoint);
+
+  window.addEventListener('resize', () => {
+    camera.aspect = window.innerWidth / window.innerHeight;
+    camera.updateProjectionMatrix();
+    renderer.setSize(window.innerWidth, window.innerHeight);
+  });
+
+  renderer.setAnimationLoop(render);
+}
+
+function dropAnchor() {
+  const pos = new THREE.Vector3();
+  camera.getWorldPosition(pos);
+  anchorPos = pos.clone();
+
+  if (anchorMarker) scene.remove(anchorMarker);
+  const geo = new THREE.ConeGeometry(0.08, 0.25, 16);
+  const mat = new THREE.MeshStandardMaterial({ color: 0xff3b30 });
+  anchorMarker = new THREE.Mesh(geo, mat);
+  anchorMarker.position.copy(anchorPos);
+  anchorMarker.rotation.x = Math.PI;
+  scene.add(anchorMarker);
+
+  checkpointCount = 0;
+  addLog(`⚑ Anchor dropped at t=${elapsed()}s. This marker should stay visually pinned to this real-world spot — walk away and look back at it.`);
+}
+
+function logCheckpoint() {
+  if (!anchorPos) { addLog('Drop an anchor first.'); return; }
+  const pos = new THREE.Vector3();
+  camera.getWorldPosition(pos);
+  const distFt = (pos.distanceTo(anchorPos) * 3.28084).toFixed(1);
+  checkpointCount++;
+  addLog(`Checkpoint ${checkpointCount} @ t=${elapsed()}s — device says ${distFt} ft from anchor. (Pace this yourself and compare.)`);
+}
+
+function elapsed() {
+  return ((performance.now() - startTime) / 1000).toFixed(0);
+}
+
+function addLog(msg) {
+  const log = document.getElementById('log');
+  const line = document.createElement('div');
+  line.textContent = msg;
+  log.prepend(line);
+}
+
+function render(timestamp, frame) {
+  if (frame) {
+    document.getElementById('time').textContent = startTime ? elapsed() : 0;
+
+    if (anchorPos) {
+      const pos = new THREE.Vector3();
+      camera.getWorldPosition(pos);
+      const distFt = (pos.distanceTo(anchorPos) * 3.28084).toFixed(1);
+      document.getElementById('dist').textContent = distFt;
+    }
+
+    const refSpace = renderer.xr.getReferenceSpace();
+    const pose = frame.getViewerPose(refSpace);
+    document.getElementById('track-state').textContent = pose ? 'tracking' : 'LOST';
+  }
+  renderer.render(scene, camera);
+}
+</script>
+</body>
+</html>
